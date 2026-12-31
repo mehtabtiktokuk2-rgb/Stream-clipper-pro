@@ -12,7 +12,7 @@ on:
         required: false
         default: ""
       niche:
-        description: "Content type (auto layout + style khud pick hoga)"
+        description: "Content type (auto layout + style + BGM khud pick hoga)"
         type: choice
         default: podcast
         options: [podcast, irl, gaming, general]
@@ -51,7 +51,7 @@ on:
         required: false
         default: ""
       extra:
-        description: "Advanced (optional): style=hype layout=split post_encode=handbrake"
+        description: "Advanced (optional): style=hype layout=split music_db=-22"
         required: false
         default: ""
 
@@ -114,7 +114,6 @@ jobs:
       - name: Install MediaPipe face tracking (optional, YuNet is the fallback)
         working-directory: ${{ env.APP_DIR }}
         run: |
-          # --no-deps avoids adding GUI OpenCV over opencv-python-headless.
           if [ -f requirements-vision.txt ]; then
             pip install --no-deps -r requirements-vision.txt || true
           else
@@ -160,6 +159,81 @@ jobs:
           pip install -U bgutil-ytdlp-pot-provider
           sleep 5
 
+      - name: Smart Auto-Background Music (Buffer-ready, copyright-free)
+        continue-on-error: true
+        env:
+          IN_NICHE: ${{ inputs.niche }}
+          IN_EXTRA: ${{ inputs.extra }}
+          PODCAST_MUSIC_URL: ${{ secrets.PODCAST_MUSIC_URL }}
+          GAMING_MUSIC_URL: ${{ secrets.GAMING_MUSIC_URL }}
+        run: |
+          # Skip if user already specified music= in extra
+          if echo "$IN_EXTRA" | grep -qE '(^|[[:space:]])music='; then
+            echo "Custom music= already set in extra; skipping auto-BGM."
+            echo "AUTO_EXTRA=$IN_EXTRA" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          NICHE="${IN_NICHE:-podcast}"
+          REPO_MUSIC="${GITHUB_WORKSPACE}/music/${NICHE}"
+          BGM_DIR="${GITHUB_WORKSPACE}/_bgm/${NICHE}"
+          mkdir -p "$BGM_DIR"
+
+          case "$NICHE" in
+            podcast)
+              MUSIC_DB="-26"
+              CUSTOM_URL="$PODCAST_MUSIC_URL"
+              QUERY="ytsearch5:no copyright dark ambient background music for podcasts"
+              ;;
+            gaming)
+              MUSIC_DB="-21"
+              CUSTOM_URL="$GAMING_MUSIC_URL"
+              QUERY="ytsearch5:no copyright phonk gaming background music"
+              ;;
+            *)
+              MUSIC_DB="-24"
+              CUSTOM_URL=""
+              QUERY="ytsearch5:no copyright chill vlog background music"
+              ;;
+          esac
+
+          # Priority 1: Use user's own MP3/WAV tracks inside repo music/<niche>/
+          if [ -d "$REPO_MUSIC" ] && [ -n "$(find "$REPO_MUSIC" -type f \( -iname '*.mp3' -o -iname '*.wav' -o -iname '*.m4a' -o -iname '*.ogg' \) | head -n 1)" ]; then
+            echo "Using repo tracks from $REPO_MUSIC"
+            TARGET_DIR="$REPO_MUSIC"
+          else
+            # Priority 2: Download from custom playlist secret OR auto-search royalty-free tracks
+            COOKIES_ARG=""
+            if [ -f "${APP_DIR}/cookies.txt" ]; then
+              COOKIES_ARG="--cookies ${APP_DIR}/cookies.txt"
+            fi
+            SRC="${CUSTOM_URL:-$QUERY}"
+            echo "Fetching background music for '$NICHE' from: $SRC"
+            yt-dlp $COOKIES_ARG \
+              --no-warnings \
+              --ignore-errors \
+              --playlist-end 5 \
+              --match-filter "duration > 30 & duration < 360" \
+              --max-filesize 20M \
+              -x --audio-format mp3 --audio-quality 128K \
+              -o "${BGM_DIR}/%(id)s.%(ext)s" \
+              "$SRC" || true
+            TARGET_DIR="$BGM_DIR"
+          fi
+
+          COUNT=$(find "$TARGET_DIR" -type f \( -iname '*.mp3' -o -iname '*.wav' -o -iname '*.m4a' -o -iname '*.ogg' \) | wc -l)
+          if [ "$COUNT" -gt 0 ]; then
+            echo "Auto-BGM ready ($COUNT track(s)) -> music=$TARGET_DIR music_db=$MUSIC_DB"
+            if echo "$IN_EXTRA" | grep -qE '(^|[[:space:]])music_db='; then
+              echo "AUTO_EXTRA=${IN_EXTRA} music=${TARGET_DIR}" >> "$GITHUB_ENV"
+            else
+              echo "AUTO_EXTRA=${IN_EXTRA} music=${TARGET_DIR} music_db=${MUSIC_DB}" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "::warning::No BGM tracks found; continuing without background music."
+            echo "AUTO_EXTRA=$IN_EXTRA" >> "$GITHUB_ENV"
+          fi
+
       - name: Run clipper
         working-directory: ${{ env.APP_DIR }}
         env:
@@ -174,7 +248,7 @@ jobs:
           IN_HOOK: ${{ inputs.hook }}
           IN_PROMPT: ${{ inputs.prompt }}
           IN_LANGUAGE: ${{ inputs.language }}
-          IN_EXTRA: ${{ inputs.extra }}
+          IN_EXTRA: ${{ env.AUTO_EXTRA || inputs.extra }}
           # optional secrets - set any you have; Deepgram + OpenRouter recommended
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
           DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
