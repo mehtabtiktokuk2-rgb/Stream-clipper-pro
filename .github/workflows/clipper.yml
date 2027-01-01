@@ -65,7 +65,7 @@ concurrency:
 
 jobs:
   clip:
-    runs-on: ubuntu-24.04
+    runs-on: sengi-basic-2-ubuntu-2404
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v7
